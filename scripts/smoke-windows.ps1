@@ -66,18 +66,34 @@ function Save-Screen($file, $window) {
   $crop.Dispose(); $graphics.Dispose(); $bitmap.Dispose()
 }
 
+# Waits until the window stops changing: a late drawing of the previous key must
+# not count as the reaction to the next one. Returns the hash of that picture.
+function Wait-Still($file, $window) {
+  $last = Save-Screen $file $window
+  foreach ($try in 1..30) {
+    Start-Sleep -Milliseconds 400
+    $now = Save-Screen $file $window
+    if ($now -eq $last) { return $now }
+    $last = $now
+  }
+  throw "the window never stops changing ($file)"
+}
+
+# Returns the hash of the picture after the key.
 function Press($p, $key, $name) {
   $window = $p.MainWindowHandle
-  $before = Save-Screen "$work\now.png" $window
+  $before = Wait-Still "$work\now.png" $window
   [Windows.Forms.SendKeys]::SendWait($key)
-  foreach ($try in 1..20) {
-    Start-Sleep -Milliseconds 500
+  foreach ($try in 1..25) {
+    Start-Sleep -Milliseconds 200
     $now = Save-Screen "$Out\$name.png" $window
     if ($now -ne $before) { break }
   }
+  $now = Wait-Still "$Out\$name.png" $window
   if ($now -ne $before) { Log "ok   $name`: reacts to $key" } else { Fail "$name`: no reaction to $key" }
   $p.Refresh()
   if (-not $p.HasExited -and -not $p.Responding) { Fail "$name`: the window does not respond" }
+  $now
 }
 
 function Test-Window($lang, $theme) {
@@ -115,14 +131,14 @@ function Test-Window($lang, $theme) {
     if ($area.Contains($window)) { Log "ok   $v`: inside the working area" }
     else { Fail "$v`: window $window reaches outside the working area $area" }
     Remove-Item "$work\doc.pdf"
-    Press $p '{PGDN}' "$v-2-pgdn"
-    Press $p '{END}' "$v-3-end"
-    Press $p '{+}' "$v-4-zoom"
-    Press $p '{F1}' "$v-5-help"
-    Press $p '{ESC}' "$v-6-help-closed"
-    Press $p '{F10}' "$v-7-print"
+    [void](Press $p '{PGDN}' "$v-2-pgdn")
+    [void](Press $p '{END}' "$v-3-end")
+    $page = Press $p '{+}' "$v-4-zoom"
+    [void](Press $p '{F1}' "$v-5-help")
+    Check "$v`: Esc closes the key list" (Press $p '{ESC}' "$v-6-help-closed") $page
+    [void](Press $p '{F10}' "$v-7-print")
     # Only Esc while the print dialog is open: Enter would print.
-    Press $p '{ESC}' "$v-8-print-closed"
+    Check "$v`: Esc closes the print dialog" (Press $p '{ESC}' "$v-8-print-closed") $page
     $p.Refresh()
     if ($p.HasExited) { Fail "$v`: the program ended early, exit $($p.ExitCode)"; return }
     Log "     $v`: peak memory $([int]($p.PeakWorkingSet64 / 1MB)) MiB"

@@ -46,15 +46,29 @@ check "no PDFium beside the program" "$(code alone/reader 300.pdf)" 4
 rm libpdfium.so
 
 shot() { import -window root "$1" && identify -format '%#' "$1"; }
-press() { # <key> <screenshot name>: the window must react
+# A late drawing of the previous key must not count as the reaction to the next.
+still() { # <file>: waits until the screen stops changing, prints its hash
+  local last now
+  last=$(shot "$1")
+  for _ in $(seq 30); do
+    sleep 0.4
+    now=$(shot "$1")
+    [ "$now" = "$last" ] && break
+    last=$now
+  done
+  echo "$now"
+}
+press() { # <key> <screenshot name>: the window must react; hash in $picture
   local before now
-  before=$(shot now.png)
+  before=$(still now.png)
   xdotool key "$1"
   for _ in $(seq 20); do
-    sleep 0.5
+    sleep 0.2
     now=$(shot "$out/$2.png")
     [ "$now" != "$before" ] && break
   done
+  now=$(still "$out/$2.png")
+  picture=$now
   if [ "$now" != "$before" ]; then log "ok   $2: reacts to $1"; else fail "$2: no reaction to $1"; fi
 }
 
@@ -102,11 +116,14 @@ variant() { # <lang> <theme>
   press Next "$v-2-pgdn"
   press End "$v-3-end"
   press plus "$v-4-zoom"
+  page=$picture
   press F1 "$v-5-help"
   press Escape "$v-6-help-closed"
+  check "$v: Esc closes the key list" "$picture" "$page"
   press F10 "$v-7-print"
   # Only Esc while the print dialog is open: Enter would print.
   press Escape "$v-8-print-closed"
+  check "$v: Esc closes the print dialog" "$picture" "$page"
   if ! kill -0 "$app" 2>/dev/null; then
     fail "$v: the program ended early"
   else
