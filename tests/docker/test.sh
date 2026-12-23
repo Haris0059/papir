@@ -73,6 +73,13 @@ check() {
   fi
 }
 
+# letter_default <queue> <output dir> <name>: the PDF's paper wins over the queue's.
+letter_default() {
+  lpadmin -p "$1" -o PageSize=Letter
+  expect "$3: queue is set to Letter" 'PageSize/.*\*Letter( |$)' "$(lpoptions -p "$1" -l)"
+  check "$3: A4 stays A4" 109 "$1" "$2" --ranges 1-4
+}
+
 # cancel <name> <after pages>
 cancel() {
   rm -f $OUT/*
@@ -109,7 +116,7 @@ start_cups() {
 
 add_pdf_queue() {
   ppd=$(lpinfo -m | grep -i 'cups-pdf' | grep -i '_opt' | head -1 | cut -d' ' -f1)
-  lpadmin -p PDF -E -v cups-pdf:/ -m "$ppd" -o PageSize=A4
+  lpadmin -p PDF -E -v cups-pdf:/ -m "$ppd"
   lpadmin -d PDF
 }
 
@@ -155,6 +162,7 @@ part_options() {
     check "duplex ${sides%:*}" 109 PDF $OUT --ranges 1-4 --duplex "${sides%:*}"
     expect "sides=${sides#*:} reaches the queue" "sides \(keyword\) = ${sides#*:}" "$(job_attributes)"
   done
+  letter_default PDF $OUT "Letter default"
 }
 
 part_failures() {
@@ -213,7 +221,6 @@ part_eve() {
     for _ in $(seq 100); do grep -qs cupsFilter /etc/cups/ppd/eve.ppd && break 2; sleep 0.2; done
   done
   expect "driverless queue is set up" 'application/pdf' "$(cat /etc/cups/ppd/eve.ppd 2>&1)"
-  lpadmin -p eve -o PageSize=A4
   for n in 1 109 300; do check "eve: $n pages" $n eve $EVE; done
   check "eve: ranges 1-5,9" 109 eve $EVE --ranges 1-5,9
   check "eve: 2 collated copies of pages 1-7" 109 eve $EVE --ranges 1-7 --copies 2
@@ -223,6 +230,8 @@ part_eve() {
   check "eve: duplex long" 109 eve $EVE --ranges 1-4 --duplex long
   expect "eve: the printer receives two-sided-long-edge" 'two-sided-long-edge' \
     "$(eve_job 6)"
+  # Last: the job numbers above are fixed.
+  letter_default eve $EVE "eve: Letter default"
 }
 
 declare -F "part_${1-}" >/dev/null || { echo "usage: test.sh <part>"; exit 2; }
