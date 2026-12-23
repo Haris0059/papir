@@ -42,6 +42,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, windows-2022]
+        # Separate runners: one 300 page job takes as long as all the rest.
+        part: [long, short]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -130,7 +132,12 @@ jobs:
               throw 'generate failed'
             }
           }
-          foreach ($pages in 1, 109, 300) { Test-Print "all-$pages" $pages @() }
+          if ('${{ matrix.part }}' -eq 'long') {
+            Test-Print 'all-300' 300 @()
+            Note 'PASS'
+            exit 0
+          }
+          foreach ($pages in 1, 109) { Test-Print "all-$pages" $pages @() }
           Test-Print 'ranges' 109 @('--ranges', '2-4,9,107-109')
           Test-Print 'copies' 109 @('--ranges', '1-5', '--copies', '3')
           Test-Print 'transparency-and-masks' 109 @('--ranges', '1,5,9-10,13,15,17')
@@ -151,6 +158,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: print-${{ matrix.os }}
+          name: print-${{ matrix.os }}-${{ matrix.part }}
           path: print-output/
           if-no-files-found: warn
