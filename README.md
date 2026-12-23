@@ -4,6 +4,14 @@ A small PDF reader for Windows 10/11 and Ubuntu 22.04+ (x64). The program is
 called `reader`. Usage, exit codes, keys and the needed Linux packages are in
 [scripts/package-readme.txt](scripts/package-readme.txt).
 
+## Licence
+
+Free for noncommercial use and for a company's own internal work. Selling Papir,
+or including it in software that is sold, is not allowed. The binding terms are
+in [LICENSE.md](LICENSE.md): PolyForm Noncommercial 1.0.0 or PolyForm Internal
+Use 1.0.0, whichever fits. The source is public, but this is not an open source
+licence.
+
 ## Build and test
 
 ```sh
