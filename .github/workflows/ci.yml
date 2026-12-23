@@ -145,6 +145,8 @@ jobs:
           $run = Invoke-Proto @('print', "$out/original-1.pdf", '--printer', $env:PRINTER)
           if ($run.Code -eq 0 -or $run.Text -notmatch 'Err\(NoPrinter\)') { throw 'expected NoPrinter' }
           Note 'PASS'
+          # The last program run was meant to fail; its exit code is not ours.
+          exit 0
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
