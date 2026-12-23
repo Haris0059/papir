@@ -29,8 +29,8 @@ Linux (Ubuntu 22.04 ili noviji), potrebni paketi:
   sudo apt install libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2 \
     libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libwayland-cursor0 \
     libwayland-egl1 libgl1 libegl1 libgl1-mesa-dri
-  Za štampanje: libcups2 i CUPS. Za prozor "Spremi": xdg-desktop-portal
-  (dolazi s desktop okruženjem).
+  Za štampanje: libcups2 i CUPS. Za prozor "Spremi": xdg-desktop-portal ili zenity
+  (portal dolazi s desktop okruženjem).
 Windows 10/11: ništa dodatno.
 
 Licence uključenih dijelova su u folderu licenses/.
@@ -63,7 +63,7 @@ Keys:
 
 Linux (Ubuntu 22.04 or newer), needed packages: see the apt line above.
   Printing: libcups2 and CUPS. The Save window: xdg-desktop-portal
-  (part of a desktop environment).
+  or zenity (the portal is part of a desktop environment).
 Windows 10/11: nothing else.
 
 Licences of the included parts are in licenses/.
