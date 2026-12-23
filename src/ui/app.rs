@@ -11,7 +11,7 @@ use egui::{Event, Key, Modifiers, MouseWheelUnit, Rect, UiBuilder, Vec2, Viewpor
 use super::print_dialog::PrintDialog;
 use super::style::{self, Icon};
 use super::view::{self, Canvas, Zoom};
-use super::{Config, Lang, text};
+use super::{Config, Lang, text, window};
 use crate::print::Pdf;
 
 const BAR: f32 = 40.0;
@@ -36,6 +36,8 @@ pub fn run(config: Config) -> eframe::Result {
             .with_min_inner_size([420.0, 320.0])
             .with_active(true),
         centered: true,
+        // Not past the taskbar on a small or scaled screen.
+        window_builder: Some(Box::new(window::fit_to_screen)),
         ..Default::default()
     };
     eframe::run_native(
