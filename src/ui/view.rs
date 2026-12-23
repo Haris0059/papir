@@ -96,21 +96,30 @@ fn render(document: &pdfium_render::prelude::PdfDocument, request: Request) -> O
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Zoom {
-    /// The start: page width, but never above real size.
+    /// The start: the first page's width, but never above real size.
     Auto,
-    FitWidth,
-    FitPage,
+    /// The width of this page, from 0: the one in view when it was chosen.
+    FitWidth(usize),
+    FitPage(usize),
     Fixed(f32),
 }
 
 impl Zoom {
-    /// `largest` in points; `view` is the room left for the column of pages.
-    fn factor(self, largest: Vec2, view: Vec2) -> f32 {
-        let room = (view - Vec2::splat(2.0 * MARGIN)) / (largest * PT);
+    /// The page whose size decides the factor, so that scrolling never changes it.
+    fn page(self) -> usize {
+        match self {
+            Zoom::FitWidth(page) | Zoom::FitPage(page) => page,
+            _ => 0,
+        }
+    }
+
+    /// `page` in points; `view` is the room left for the column of pages.
+    fn factor(self, page: Vec2, view: Vec2) -> f32 {
+        let room = (view - Vec2::splat(2.0 * MARGIN)) / (page * PT);
         let factor = match self {
             Zoom::Auto => room.x.min(1.0),
-            Zoom::FitWidth => room.x,
-            Zoom::FitPage => room.x.min(room.y),
+            Zoom::FitWidth(_) => room.x,
+            Zoom::FitPage(_) => room.x.min(room.y),
             Zoom::Fixed(factor) => factor,
         };
         factor.clamp(ZOOM_MIN, ZOOM_MAX)
@@ -235,6 +244,7 @@ pub struct Canvas {
     jump: Option<usize>,
     scroll: Vec2,
     anchor: Option<Pos2>,
+    center: bool,
 }
 
 impl Canvas {
@@ -255,6 +265,7 @@ impl Canvas {
             jump: None,
             scroll: Vec2::ZERO,
             anchor: None,
+            center: true,
         }
     }
 
@@ -280,6 +291,14 @@ impl Canvas {
 
     /// `anchor` is the screen position to zoom around, the middle if `None`.
     pub fn set_zoom(&mut self, mode: Zoom, anchor: Option<Pos2>) {
+        match mode {
+            Zoom::FitWidth(_) => self.center = true,
+            Zoom::FitPage(page) => {
+                self.center = true;
+                self.jump(page);
+            }
+            _ => {}
+        }
         self.mode = mode;
         self.anchor = anchor;
     }
@@ -309,8 +328,8 @@ impl Canvas {
         let ppp = ctx.pixels_per_point();
         let bar = ui.spacing().scroll.allocated_width();
         let view = self.rect.size();
-        let largest = self.points.iter().fold(Vec2::ZERO, |max, &s| max.max(s));
-        self.zoom = self.mode.factor(largest, view - vec2(bar, 0.0));
+        let fitted = self.points[self.mode.page().min(self.points.len() - 1)];
+        self.zoom = self.mode.factor(fitted, view - vec2(bar, 0.0));
         let mut layout = Layout::new(&self.points, self.zoom, ppp, view - vec2(bar, 0.0));
         // Room for the horizontal scrollbar only when there is one.
         let height = view.y
@@ -335,6 +354,11 @@ impl Canvas {
             }
         }
         self.anchor = None;
+        // A wider page further on makes the column wider than the view: start,
+        // and fit, in the middle of it.
+        if std::mem::take(&mut self.center) {
+            self.offset.x = (layout.content.x - (view.x - bar)).max(0.0) / 2.0;
+        }
         self.layout = layout;
         self.view = vec2(view.x - bar, height);
 
@@ -440,9 +464,9 @@ mod tests {
         let narrow = vec2(500.0, 700.0);
         assert_eq!(Zoom::Auto.factor(A4, wide), 1.0);
         assert!(Zoom::Auto.factor(A4, narrow) < 0.61);
-        assert!(Zoom::FitWidth.factor(A4, wide) > 2.4);
-        assert!((Zoom::FitPage.factor(A4, wide) - 676.0 / (A4.y * PT)).abs() < 1e-4);
-        assert_eq!(Zoom::FitWidth.factor(A4, vec2(10.0, 10.0)), ZOOM_MIN);
+        assert!(Zoom::FitWidth(0).factor(A4, wide) > 2.4);
+        assert!((Zoom::FitPage(0).factor(A4, wide) - 676.0 / (A4.y * PT)).abs() < 1e-4);
+        assert_eq!(Zoom::FitWidth(0).factor(A4, vec2(10.0, 10.0)), ZOOM_MIN);
     }
 
     #[test]

@@ -378,16 +378,19 @@ impl App {
         egui::Popup::menu(&response).show(|ui| {
             ui.set_min_width(150.0);
             ui.spacing_mut().item_spacing.y = 0.0;
+            let current = self.canvas.current();
             let mut item = |ui: &mut egui::Ui, mode: Zoom, label: &str| {
-                if ui
-                    .add(egui::Button::selectable(self.canvas.mode == mode, label))
-                    .clicked()
-                {
+                let chosen = match (self.canvas.mode, mode) {
+                    (Zoom::FitWidth(_), Zoom::FitWidth(_)) => true,
+                    (Zoom::FitPage(_), Zoom::FitPage(_)) => true,
+                    (now, mode) => now == mode,
+                };
+                if ui.add(egui::Button::selectable(chosen, label)).clicked() {
                     self.canvas.set_zoom(mode, None);
                 }
             };
-            item(ui, Zoom::FitWidth, text::fit_width(self.lang));
-            item(ui, Zoom::FitPage, text::fit_page(self.lang));
+            item(ui, Zoom::FitWidth(current), text::fit_width(self.lang));
+            item(ui, Zoom::FitPage(current), text::fit_page(self.lang));
             ui.separator();
             for percent in [50u16, 75, 100, 125, 150, 200, 400] {
                 let mode = Zoom::Fixed(f32::from(percent) / 100.0);
