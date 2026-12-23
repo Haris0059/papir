@@ -21,7 +21,7 @@ Tipke:
   +, -            uvećanje / umanjenje
   Ctrl + točkić   uvećanje
   F10, Ctrl+P     štampanje
-  Ctrl+S          spremanje
+  Ctrl+S          čuvanje
   F1              pomoć
   Esc             zatvaranje dijaloga ili programa
 
@@ -29,7 +29,7 @@ Linux (Ubuntu 22.04 ili noviji), potrebni paketi:
   sudo apt install libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2 \
     libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libwayland-cursor0 \
     libwayland-egl1 libgl1 libegl1 libgl1-mesa-dri
-  Za štampanje: libcups2 i CUPS. Za prozor "Spremi": xdg-desktop-portal ili zenity
+  Za štampanje: libcups2 i CUPS. Za prozor "Sačuvaj": xdg-desktop-portal ili zenity
   (portal dolazi s desktop okruženjem).
 Windows 10/11: ništa dodatno.
 
