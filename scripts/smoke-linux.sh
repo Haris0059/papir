@@ -58,6 +58,22 @@ press() { # <key> <screenshot name>: the window must react
   if [ "$now" != "$before" ]; then log "ok   $2: reacts to $1"; else fail "$2: no reaction to $1"; fi
 }
 
+inside() { # <window> <name>: frame and all within the work area
+  local ax ay aw ah l r t b x y w h info
+  IFS=', ' read -r ax ay aw ah _ <<<"$(xprop -root _NET_WORKAREA | sed 's/.*= //')"
+  IFS=', ' read -r l r t b <<<"$(xprop -id "$1" _NET_FRAME_EXTENTS | sed 's/.*= //')"
+  info=$(xwininfo -id "$1")
+  x=$(awk '/Absolute upper-left X/ { print $NF }' <<<"$info")
+  y=$(awk '/Absolute upper-left Y/ { print $NF }' <<<"$info")
+  w=$(awk '/Width:/ { print $NF }' <<<"$info")
+  h=$(awk '/Height:/ { print $NF }' <<<"$info")
+  if ((x - l >= ax && y - t >= ay && x + w + r <= ax + aw && y + h + b <= ay + ah)); then
+    log "ok   $2: inside the work area"
+  else
+    fail "$2: window $((x - l)),$((y - t)) $((w + l + r))x$((h + t + b)) outside $ax,$ay ${aw}x$ah"
+  fi
+}
+
 variant() { # <lang> <theme>
   local v=$1-$2 app id='' start status=0
   cp 300.pdf doc.pdf
@@ -81,6 +97,7 @@ variant() { # <lang> <theme>
   check "$v: title" "$(xdotool getwindowname "$id")" "$title"
   check "$v: foreground" "$(xdotool getactivewindow)" "$id"
   shot "$out/$v-1-open.png" >/dev/null
+  inside "$id" "$v"
   rm doc.pdf
   press Next "$v-2-pgdn"
   press End "$v-3-end"

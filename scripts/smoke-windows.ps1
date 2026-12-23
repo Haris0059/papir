@@ -108,6 +108,12 @@ function Test-Window($lang, $theme) {
     $warp = [bool]($p.Modules | Where-Object ModuleName -Match '^d3d10warp')
     Log "     $v`: software renderer (WARP) loaded: $warp"
     [void](Save-Screen "$Out\$v-1-open.png" $p.MainWindowHandle)
+    $rect = [Win.Api+Rect]::new()
+    [void][Win.Api]::GetWindowRect($p.MainWindowHandle, [ref]$rect)
+    $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $window = [Drawing.Rectangle]::FromLTRB($rect.Left, $rect.Top, $rect.Right, $rect.Bottom)
+    if ($area.Contains($window)) { Log "ok   $v`: inside the working area" }
+    else { Fail "$v`: window $window reaches outside the working area $area" }
     Remove-Item "$work\doc.pdf"
     Press $p '{PGDN}' "$v-2-pgdn"
     Press $p '{END}' "$v-3-end"
