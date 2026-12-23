@@ -5,6 +5,7 @@ mod app;
 mod print_dialog;
 mod style;
 mod text;
+mod view;
 
 pub use app::run;
 
