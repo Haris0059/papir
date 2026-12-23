@@ -203,11 +203,15 @@ part_eve() {
   sleep 1
   user ippeveprinter -v -p 8631 -n localhost -d $EVE -k -f application/pdf -2 Eve >$T/eve.log 2>&1 &
   for _ in $(seq 50); do
-    lpadmin -p eve -E -v ipp://localhost:8631/ipp/print -m everywhere 2>/dev/null && break
+    ipptool -q ipp://localhost:8631/ipp/print get-printer-attributes.test && break
     sleep 0.2
   done
-  # The driverless PPD is generated in the background.
-  for _ in $(seq 50); do grep -qs cupsFilter /etc/cups/ppd/eve.ppd && break; sleep 0.2; done
+  # The driverless PPD is generated in the background, and now and then never
+  # appears: then ask again.
+  for _ in 1 2 3; do
+    lpadmin -p eve -E -v ipp://localhost:8631/ipp/print -m everywhere 2>/dev/null
+    for _ in $(seq 100); do grep -qs cupsFilter /etc/cups/ppd/eve.ppd && break 2; sleep 0.2; done
+  done
   expect "driverless queue is set up" 'application/pdf' "$(cat /etc/cups/ppd/eve.ppd 2>&1)"
   lpadmin -p eve -o PageSize=A4
   for n in 1 109 300; do check "eve: $n pages" $n eve $EVE; done
