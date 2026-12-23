@@ -36,7 +36,7 @@ impl Gray {
         let raw = bitmap.as_raw_bytes();
         let stride = raw.len() / height;
         let data = (0..height)
-            .flat_map(|y| raw[y * stride..][..width * 4].chunks_exact(4))
+            .flat_map(|y| raw[y * stride..][..width * 4].as_chunks::<4>().0)
             .map(|p| {
                 // BGRA to luma.
                 ((u32::from(p[0]) * 29 + u32::from(p[1]) * 150 + u32::from(p[2]) * 77) >> 8) as u8
