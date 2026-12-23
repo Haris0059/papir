@@ -54,7 +54,8 @@ cp -r "$pdfium/licenses/." "$out/licenses/pdfium/"
 
 # Rust crates linked for this target.
 tool=$target/tools/cargo-about-0.9.3-$about_triple
-if [ ! -d "$tool" ]; then
+# Run it, not just look for the folder: the CI cache can restore that empty.
+if ! "$tool/cargo-about" --version >/dev/null 2>&1; then
   mkdir -p "$target/tools"
   curl -fsSL --retry 3 -o "$tool.tar.gz" \
     "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/${tool##*/}.tar.gz"
