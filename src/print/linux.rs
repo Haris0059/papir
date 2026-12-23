@@ -20,6 +20,10 @@ const CHUNK: usize = 64 * 1024;
 const GRACE: Duration = Duration::from_secs(30);
 
 const HTTP_CONTINUE: c_int = 100;
+const OP_GET_JOB_ATTRIBUTES: c_int = 0x0009;
+const TAG_ZERO: c_int = 0;
+const TAG_OPERATION: c_int = 1;
+const TAG_URI: c_int = 0x45;
 const IPP_NOT_FOUND: c_int = 0x0406;
 /// Status codes below this are the `successful-*` ones.
 const IPP_REDIRECTION: c_int = 0x0100;
@@ -110,6 +114,12 @@ cups_api! {
     cupsCancelJob2(Http, *const c_char, c_int, c_int) -> c_int;
     cupsGetJobs2(Http, *mut *mut CupsJob, *const c_char, c_int, c_int) -> c_int;
     cupsFreeJobs(c_int, *mut CupsJob);
+    ippNewRequest(c_int) -> *mut c_void;
+    ippAddString(*mut c_void, c_int, c_int, *const c_char, *const c_char, *const c_char) -> *mut c_void;
+    cupsDoRequest(Http, *mut c_void, *const c_char) -> *mut c_void;
+    ippFindAttribute(*mut c_void, *const c_char, c_int) -> *mut c_void;
+    ippGetString(*mut c_void, c_int, *mut *const c_char) -> *const c_char;
+    ippDelete(*mut c_void);
     cupsLastError() -> c_int;
     cupsLastErrorString() -> *const c_char;
 }
@@ -228,6 +238,42 @@ impl Server {
             };
             (self.cups.cupsFreeDests)(1, dest);
             Some(state)
+        }
+    }
+
+    /// What the backend last said about the printer while running this job.
+    fn job_message(&self, id: c_int) -> String {
+        let Ok(uri) = CString::new(format!("ipp://localhost/jobs/{id}")) else {
+            return String::new();
+        };
+        // SAFETY: cupsDoRequest frees the request and returns a response (or
+        // null) that we delete after copying the string out of it.
+        unsafe {
+            let request = (self.cups.ippNewRequest)(OP_GET_JOB_ATTRIBUTES);
+            (self.cups.ippAddString)(
+                request,
+                TAG_OPERATION,
+                TAG_URI,
+                c"job-uri".as_ptr(),
+                null(),
+                uri.as_ptr(),
+            );
+            let response = (self.cups.cupsDoRequest)(self.http, request, c"/".as_ptr());
+            if response.is_null() {
+                return String::new();
+            }
+            let attribute = (self.cups.ippFindAttribute)(
+                response,
+                c"job-printer-state-message".as_ptr(),
+                TAG_ZERO,
+            );
+            let message = if attribute.is_null() {
+                String::new()
+            } else {
+                text((self.cups.ippGetString)(attribute, 0, null_mut()))
+            };
+            (self.cups.ippDelete)(response);
+            message
         }
     }
 
@@ -428,7 +474,7 @@ pub fn print(pdf: Pdf, job: &Job, on_progress: OnProgress, cancel: &Cancel) -> R
                 errors = 0;
                 match server
                     .printer_state(&name)
-                    .and_then(|printer| stuck(state, &printer))
+                    .and_then(|printer| stuck(state, &printer, &server.job_message(id)))
                 {
                     Some((reason, immediate)) => {
                         let since = *stuck_since.get_or_insert_with(Instant::now);
@@ -454,13 +500,23 @@ pub fn print(pdf: Pdf, job: &Job, on_progress: OnProgress, cancel: &Cancel) -> R
     }
 }
 
+/// CUPS 2.4 does not publish the `connecting-to-device` reason, so a network
+/// printer that is off shows only as a backend message.
+// ponytail: matches the English texts (CUPS has no bs, hr or sr translation);
+// under another CUPS language the job just shows as processing until cancelled.
+const UNREACHABLE: [&str; 4] = [
+    "is not responding",
+    "unreachable at this time",
+    "unavailable at this time",
+    "no longer exists",
+];
+
 /// Why an accepted job is not moving, and whether that is certain at once.
-fn stuck(job_state: c_int, printer: &PrinterState) -> Option<(&'static str, bool)> {
+fn stuck(job_state: c_int, printer: &PrinterState, message: &str) -> Option<(&'static str, bool)> {
     if printer.state == PRINTER_STOPPED {
         Some(("the printer is stopped", true))
-    } else if ["offline-report", "connecting-to-device"]
-        .iter()
-        .any(|reason| printer.reasons.contains(reason))
+    } else if printer.reasons.contains("offline-report")
+        || UNREACHABLE.iter().any(|part| message.contains(part))
     {
         Some(("the printer cannot be reached", false))
     } else if job_state == JOB_HELD {
@@ -519,12 +575,10 @@ mod tests {
             state,
             reasons: reasons.into(),
         };
-        assert_eq!(stuck(JOB_PENDING, &printer(4, "none")), None);
-        assert!(
-            stuck(JOB_PENDING, &printer(PRINTER_STOPPED, "paused"))
-                .unwrap()
-                .1
-        );
-        assert!(!stuck(5, &printer(4, "connecting-to-device")).unwrap().1);
+        assert_eq!(stuck(JOB_PENDING, &printer(4, "none"), ""), None);
+        let stopped = printer(PRINTER_STOPPED, "paused");
+        assert!(stuck(JOB_PENDING, &stopped, "").unwrap().1);
+        let message = "The printer may not exist or is unavailable at this time.";
+        assert!(!stuck(5, &printer(4, "none"), message).unwrap().1);
     }
 }
