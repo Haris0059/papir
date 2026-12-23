@@ -319,3 +319,67 @@ pub fn save_failed(lang: Lang) -> &'static str {
         "The file was not saved. Choose another folder or check the free space.",
     )
 }
+
+pub fn cups_missing(lang: Lang) -> &'static str {
+    pick(
+        lang,
+        "Na ovom računaru nije instaliran sistem za štampanje (CUPS).",
+        "The print system (CUPS) is not installed on this computer.",
+    )
+}
+
+pub fn cups_unreachable(lang: Lang) -> &'static str {
+    pick(
+        lang,
+        "Sistem za štampanje ne odgovara. Provjerite da li je usluga CUPS pokrenuta.",
+        "The print system does not answer. Check that the CUPS service is running.",
+    )
+}
+
+pub fn no_printer_list(lang: Lang) -> &'static str {
+    pick(
+        lang,
+        "Nije moguće dobiti listu štampača.",
+        "The list of printers cannot be read.",
+    )
+}
+
+pub fn job_refused(lang: Lang) -> &'static str {
+    pick(
+        lang,
+        "Sistem za štampanje je odbio posao. Provjerite da li štampač prima poslove.",
+        "The print system refused the job. Check that the printer accepts jobs.",
+    )
+}
+
+pub fn job_aborted(lang: Lang) -> &'static str {
+    pick(
+        lang,
+        "Sistem za štampanje je prekinuo posao. Provjerite štampač prije ponovnog štampanja.",
+        "The print system stopped the job. Check the printer before printing again.",
+    )
+}
+
+pub fn job_removed(lang: Lang) -> &'static str {
+    pick(
+        lang,
+        "Posao je otkazan u sistemu za štampanje.",
+        "The job was cancelled in the print system.",
+    )
+}
+
+pub fn printer_unusable(lang: Lang) -> &'static str {
+    pick(
+        lang,
+        "Štampač nije moguće otvoriti. Provjerite da li je uključen i povezan.",
+        "The printer cannot be opened. Check that it is on and connected.",
+    )
+}
+
+pub fn check_printer(lang: Lang) -> &'static str {
+    pick(
+        lang,
+        "Provjerite štampač i pokušajte ponovo.",
+        "Check the printer and try again.",
+    )
+}

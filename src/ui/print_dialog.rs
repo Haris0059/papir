@@ -78,6 +78,34 @@ fn parse_copies(input: &str) -> Option<u32> {
     input.parse().ok().filter(|n| (1..=999).contains(n))
 }
 
+/// Plain words for the reasons `print` gives. They start with fixed texts, some
+/// followed by what CUPS said.
+fn explain(reason: &str) -> fn(Lang) -> &'static str {
+    let is = |starts: &[&str]| starts.iter().any(|start| reason.starts_with(start));
+    if is(&["CUPS is not installed"]) {
+        text::cups_missing
+    } else if is(&["cannot connect to CUPS"]) {
+        text::cups_unreachable
+    } else if is(&["cannot list printers"]) {
+        text::no_printer_list
+    } else if is(&["CUPS refused", "CUPS did not accept"]) {
+        text::job_refused
+    } else if is(&["CUPS aborted", "CUPS stopped"]) {
+        text::job_aborted
+    } else if is(&["the job was canceled in CUPS"]) {
+        text::job_removed
+    } else if is(&[
+        "cannot open the printer",
+        "printer settings unavailable",
+        "printer refused the settings",
+        "printer reports no resolution",
+    ]) {
+        text::printer_unusable
+    } else {
+        text::check_printer
+    }
+}
+
 /// Runs a blocking print system call; a panic becomes an ordinary error.
 fn guarded<T>(work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     catch_unwind(AssertUnwindSafe(work))
@@ -566,7 +594,9 @@ impl PrintDialog {
                 (text::not_found(lang), text::not_found_help(lang), "")
             }
             State::Failed(Error::Cancelled) => (text::cancelled(lang), "", ""),
-            State::Failed(Error::Failed(reason)) => (text::failed(lang), "", reason.as_str()),
+            State::Failed(Error::Failed(reason)) => {
+                (text::failed(lang), explain(reason)(lang), reason.as_str())
+            }
             State::Failed(Error::Held(_)) => (text::held(lang), text::held_help(lang), ""),
             _ => return,
         };
@@ -575,7 +605,8 @@ impl PrintDialog {
             ui.label(detail);
         }
         if !reason.is_empty() {
-            note(ui, reason);
+            let weak = ui.visuals().weak_text_color();
+            ui.add(egui::Label::new(RichText::new(reason).small().color(weak)).wrap());
         }
         ui.add_space(style::GAP);
         let close = buttons(ui, |ui| style::primary_button(ui, text::close(lang)));
@@ -810,6 +841,24 @@ mod tests {
         let mut d = printing(None);
         d.receive();
         assert!(matches!(d.state, State::Failed(Error::Failed(_))));
+    }
+
+    #[test]
+    fn known_failures_are_explained() {
+        let of = |reason| explain(reason)(Lang::En);
+        assert_eq!(
+            of("CUPS refused the job: not accepting jobs"),
+            text::job_refused(Lang::En)
+        );
+        assert_eq!(
+            of("CUPS stopped the job (none)"),
+            text::job_aborted(Lang::En)
+        );
+        assert_eq!(
+            of("cannot connect to CUPS; is the service running?"),
+            text::cups_unreachable(Lang::En)
+        );
+        assert_eq!(of("something new"), text::check_printer(Lang::En));
     }
 
     #[test]
