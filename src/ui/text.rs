@@ -383,3 +383,11 @@ pub fn check_printer(lang: Lang) -> &'static str {
         "Check the printer and try again.",
     )
 }
+
+pub fn no_save_dialog(lang: Lang) -> &'static str {
+    pick(
+        lang,
+        "Prozor za čuvanje nije dostupan. Instalirajte xdg-desktop-portal ili zenity.",
+        "No save dialog is available. Install xdg-desktop-portal or zenity.",
+    )
+}
