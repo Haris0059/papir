@@ -77,6 +77,10 @@ pub fn apply(ctx: &egui::Context, theme: Theme) {
         style.spacing.button_padding = egui::vec2(8.0, 4.0);
         style.spacing.interact_size.y = CONTROL_HEIGHT;
         style.spacing.scroll = egui::style::ScrollStyle::solid();
+        style.spacing.scroll.fade.strength = 0.0;
+        // No coasting or bouncing after a drag.
+        style.spacing.scroll.kinetic.decay_time = 0.0;
+        style.spacing.scroll.kinetic.rubber_band = false;
         style.interaction.selectable_labels = false;
 
         let v = &mut style.visuals;
@@ -199,9 +203,8 @@ pub fn flat_button(ui: &mut egui::Ui, kind: Icon, text: &str, name: &str) -> egu
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(width, CONTROL_HEIGHT), egui::Sense::click());
     let enabled = ui.is_enabled();
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name.to_owned())
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name.to_owned()));
     let visuals = *ui.style().interact(&response);
     if response.hovered() || response.has_focus() || response.is_pointer_button_down_on() {
         let stroke = if response.has_focus() {
@@ -254,5 +257,44 @@ pub fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
             egui::StrokeKind::Middle,
         );
     }
+    response
+}
+
+/// A flat button showing `text` and a small arrow, for opening a menu.
+pub fn menu_button(ui: &mut egui::Ui, text: &str, name: &str, width: f32) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, CONTROL_HEIGHT), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} {text}"))
+    });
+    let visuals = *ui.style().interact(&response);
+    if response.hovered() || response.has_focus() || response.is_pointer_button_down_on() {
+        let stroke = if response.has_focus() {
+            visuals.bg_stroke
+        } else {
+            Stroke::NONE
+        };
+        ui.painter().rect(
+            rect,
+            visuals.corner_radius,
+            visuals.weak_bg_fill,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    let color = visuals.fg_stroke.color;
+    ui.painter().text(
+        rect.center() - egui::vec2(6.0, 0.0),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::TextStyle::Button.resolve(ui.style()),
+        color,
+    );
+    icon(
+        ui.painter(),
+        egui::pos2(rect.right() - 11.0, rect.center().y),
+        Icon::Down,
+        color,
+    );
     response
 }
