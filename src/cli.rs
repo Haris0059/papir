@@ -90,7 +90,13 @@ mod tests {
     #[test]
     fn full_command_line() {
         let got = run(&[
-            "--title", "Računi 12.2026", "--lang", "en", "--theme", "dark", "/a b/č.pdf",
+            "--title",
+            "Računi 12.2026",
+            "--lang",
+            "en",
+            "--theme",
+            "dark",
+            "/a b/č.pdf",
         ]);
         assert_eq!(
             got,
