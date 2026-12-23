@@ -1,0 +1,6 @@
+# Licences of the linked crates (cargo-about). Anything not listed fails the build.
+accepted = ["MIT", "Apache-2.0", "Zlib", "ISC", "Unicode-3.0", "OFL-1.1", "Ubuntu-font-1.0"]
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+# The project itself has no licence chosen (publish = false).
+private = { ignore = true }
