@@ -171,6 +171,9 @@ struct Worst {
     small: f32,
     tone: f32,
     turned: u32,
+    fields: u32,
+    stamps: u32,
+    shadings: u32,
 }
 
 /// Returns the failures; prints a summary of the measurements.
@@ -274,6 +277,36 @@ pub fn verify(
         if tone > 40.0 {
             fail(format!("images or transparency differ ({tone:.0}/255)"));
         }
+        // A blank area in both gives 1.0, so these also prove presence.
+        if testpdf::has_field(number) {
+            worst.fields += 1;
+            let part = ink_mismatch(&reference, &sheet, testpdf::FIELD, shift);
+            if part > INK_TOLERANCE {
+                fail(format!(
+                    "form field missing or differs ({:.2}%)",
+                    part * 100.0
+                ));
+            }
+        }
+        if testpdf::has_stamp(number) {
+            worst.stamps += 1;
+            let part = ink_mismatch(&reference, &sheet, testpdf::STAMP, shift);
+            if part > INK_TOLERANCE {
+                fail(format!(
+                    "annotation missing or differs ({:.2}%)",
+                    part * 100.0
+                ));
+            }
+        }
+        if testpdf::has_shading(number) {
+            worst.shadings += 1;
+            let tone = tone_difference(&reference, &sheet, testpdf::SHADING, shift);
+            let [x0, y0, x1, y1] = pixels(testpdf::SHADING);
+            let drawn = (y0..y1).any(|y| (x0..x1).any(|x| reference.ink(x, y)));
+            if !drawn || tone > 40.0 {
+                fail(format!("shading missing or differs ({tone:.0}/255)"));
+            }
+        }
     }
 
     let readable = found.len();
@@ -283,7 +316,8 @@ pub fn verify(
     println!(
         "sheets {count}/{}, barcodes read {readable} ({} different), turned {}, \
          max square error {:.2} mm, max offset {:.2} mm, max line mismatch {:.2}%, \
-         max 6pt mismatch {:.2}%, max tone difference {:.0}",
+         max 6pt mismatch {:.2}%, max tone difference {:.0}, \
+         fields/annotations/shadings {}/{}/{}",
         expected.len(),
         unique.len(),
         worst.turned,
@@ -292,6 +326,9 @@ pub fn verify(
         worst.line * 100.0,
         worst.small * 100.0,
         worst.tone,
+        worst.fields,
+        worst.stamps,
+        worst.shadings,
     );
     Ok(failures)
 }
@@ -316,6 +353,29 @@ mod tests {
             wrong.iter().any(|f| f.contains("barcode reads")),
             "{wrong:?}"
         );
+    }
+
+    #[test]
+    fn notices_missing_field_annotation_and_shading() {
+        let pdf = testpdf::generate(1);
+        let hide = |from: &str, to: &str| {
+            let mut damaged = pdf.clone();
+            let at = damaged
+                .windows(from.len())
+                .position(|w| w == from.as_bytes())
+                .unwrap();
+            damaged[at..at + to.len()].copy_from_slice(to.as_bytes());
+            failures(&pdf, &damaged, &[])
+        };
+        // Flag 2 hides an annotation; an unknown shading name draws nothing.
+        for (from, to, expected) in [
+            ("/Subtype /Stamp /F 4", "/Subtype /Stamp /F 2", "annotation"),
+            ("/Sh sh", "/No sh", "shading"),
+            ("(/F 12 Tf 0 g) /F 4", "(/F 12 Tf 0 g) /F 2", "form field"),
+        ] {
+            let found = hide(from, to);
+            assert!(found.iter().any(|f| f.contains(expected)), "{found:?}");
+        }
     }
 
     #[test]

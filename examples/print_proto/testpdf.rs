@@ -16,6 +16,9 @@ pub const BARCODE: Area = [15.0, 39.0, 120.0, 20.0];
 pub const LINE: Area = [18.0, 61.0, 110.0, 12.0];
 pub const SMALL: Area = [18.0, 186.0, 110.0, 6.0];
 pub const EXTRAS: Area = [134.0, 79.0, 58.0, 103.0];
+pub const FIELD: Area = [135.0, 20.0, 55.0, 10.0];
+pub const STAMP: Area = [135.0, 36.0, 55.0, 14.0];
+pub const SHADING: Area = [135.0, 56.0, 55.0, 14.0];
 /// Holds only the square; wide enough to find it when it is shifted or scaled.
 pub const SQUARE_SEARCH: Area = [12.0, 75.0, 116.0, 110.0];
 
@@ -24,6 +27,21 @@ const A4: (f32, f32) = (595.2756, 841.8898);
 
 pub fn code(page: u32) -> String {
     format!("PAPIR-{page:04}")
+}
+
+/// Pages with a filled form field.
+pub fn has_field(page: u32) -> bool {
+    page == 1 || page % 9 == 2
+}
+
+/// Pages with a stamp annotation.
+pub fn has_stamp(page: u32) -> bool {
+    page == 1 || page % 9 == 4
+}
+
+/// Pages with an axial shading.
+pub fn has_shading(page: u32) -> bool {
+    page == 1 || page % 9 == 6
 }
 
 struct Page<'a> {
@@ -75,12 +93,14 @@ impl Page<'_> {
 
 /// A document of `count` A4 pages. Every tenth page has a landscape MediaBox,
 /// another one is turned with /Rotate 90; page 1 and every fifth page use
-/// transparency, every fourth one an image and an image mask.
+/// transparency, every fourth one an image and an image mask. See also
+/// [`has_field`], [`has_stamp`] and [`has_shading`].
 pub fn generate(count: u32) -> Vec<u8> {
     let face = ttf_parser::Face::parse(FONT, 0).expect("bundled font");
     let mut glyphs = BTreeMap::new();
-    // Objects 1..=10 are shared, then two per page.
-    let mut objects: Vec<Vec<u8>> = vec![Vec::new(); 10 + 2 * count as usize];
+    // Objects 1..=11 are shared, then two per page, then the annotations.
+    let mut objects: Vec<Vec<u8>> = vec![Vec::new(); 11 + 2 * count as usize];
+    let mut fields = String::new();
 
     for number in 1..=count {
         let landscape = number % 10 == 3;
@@ -137,26 +157,106 @@ pub fn generate(count: u32) -> Vec<u8> {
             page.image("Mask", 165.0, 155.0, 20.0, 20.0);
         }
 
+        if has_shading(number) {
+            let [x, y, w, h] = SHADING.map(|mm| mm * PT_PER_MM);
+            let _ = writeln!(
+                page.content,
+                "q {w:.3} 0 0 {h:.3} {x:.3} {:.3} cm 0 0 1 1 re W n /Sh sh Q",
+                height - y - h
+            );
+        }
         let content = page.content;
+
+        let mut annotations = String::new();
+        // An annotation whose appearance is drawn by `draw`, in mm of its box.
+        let mut annotate = |area: Area, dictionary: String, draw: &dyn Fn(&mut Page)| {
+            let [x, y, w, h] = area.map(|mm| mm * PT_PER_MM);
+            let mut appearance = Page {
+                content: String::new(),
+                height: h,
+                face: &face,
+                glyphs: &mut glyphs,
+            };
+            draw(&mut appearance);
+            // Viewers turn annotations with the page, so place and turn them.
+            let (rect, matrix) = if rotated {
+                let top = height - y;
+                (
+                    [A4.0 - top, x, A4.0 - (top - h), x + w],
+                    " /Matrix [0 1 -1 0 0 0]",
+                )
+            } else {
+                ([x, height - y - h, x + w, height - y], "")
+            };
+            let form = format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 {w:.3} {h:.3}]{matrix} \
+                 /Resources << /Font << /F 3 0 R >> >>"
+            );
+            objects.push(stream(&form, appearance.content.as_bytes()));
+            let [a, b, c, d] = rect;
+            objects.push(
+                format!(
+                    "<< /Type /Annot {dictionary} /F 4 /Rect [{a:.3} {b:.3} {c:.3} {d:.3}] \
+                     /AP << /N {} 0 R >> >>",
+                    objects.len()
+                )
+                .into_bytes(),
+            );
+            let _ = write!(annotations, "{} 0 R ", objects.len());
+            objects.len()
+        };
+        if has_field(number) {
+            const VALUE: &str = "Polje: čćšžđ ČĆŠŽĐ";
+            let value: String = VALUE.encode_utf16().map(|u| format!("{u:04X}")).collect();
+            let id = annotate(
+                FIELD,
+                format!(
+                    "/Subtype /Widget /FT /Tx /T (polje{number}) /V <FEFF{value}> \
+                     /DA (/F 12 Tf 0 g)"
+                ),
+                &|page| {
+                    page.content.push_str("0 g\n");
+                    page.rect(0.0, 0.0, 55.0, 10.0);
+                    page.rect(0.4, 0.4, 54.2, 9.2);
+                    page.content.push_str("f*\n");
+                    page.text(2.0, 7.0, 12.0, VALUE);
+                },
+            );
+            let _ = write!(fields, "{id} 0 R ");
+        }
+        if has_stamp(number) {
+            annotate(STAMP, "/Subtype /Stamp".into(), &|page| {
+                page.content.push_str("0.6 0 0 rg\n");
+                page.rect(0.0, 0.0, 55.0, 14.0);
+                page.rect(1.0, 1.0, 53.0, 12.0);
+                page.content.push_str("f*\n");
+                page.text(4.0, 10.0, 18.0, "PLAĆENO čšžđ");
+            });
+        }
         let media = if landscape {
             format!("[0 0 {} {}]", A4.1, A4.0)
         } else {
             format!("[0 0 {} {}]", A4.0, A4.1)
         };
         let rotate = if rotated { " /Rotate 90" } else { "" };
-        let index = 10 + 2 * (number as usize - 1);
+        let index = 11 + 2 * (number as usize - 1);
         objects[index] = format!(
             "<< /Type /Page /Parent 2 0 R /MediaBox {media}{rotate} /Contents {} 0 R \
              /Resources << /Font << /F 3 0 R >> /XObject << /Im 8 0 R /Mask 9 0 R >> \
-             /ExtGState << /Half 10 0 R >> >> >>",
+             /ExtGState << /Half 10 0 R >> /Shading << /Sh 11 0 R >> >> \
+             /Annots [{annotations}] >>",
             index + 2
         )
         .into_bytes();
         objects[index + 1] = stream("", content.as_bytes());
     }
 
-    let kids: String = (0..count).map(|i| format!("{} 0 R ", 11 + 2 * i)).collect();
-    objects[0] = b"<< /Type /Catalog /Pages 2 0 R >>".to_vec();
+    let kids: String = (0..count).map(|i| format!("{} 0 R ", 12 + 2 * i)).collect();
+    objects[0] = format!(
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{fields}] \
+         /DR << /Font << /F 3 0 R >> >> >> >>"
+    )
+    .into_bytes();
     objects[1] = format!("<< /Type /Pages /Count {count} /Kids [{kids}] >>").into_bytes();
     write_font(&mut objects[2..7], &face, &glyphs);
 
@@ -178,6 +278,9 @@ pub fn generate(count: u32) -> Vec<u8> {
         &checker,
     );
     objects[9] = b"<< /Type /ExtGState /ca 0.5 >>".to_vec();
+    objects[10] = b"<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 1 0] \
+        /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [0.9] /N 1 >> >>"
+        .to_vec();
 
     let mut pdf = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets = Vec::new();
