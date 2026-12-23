@@ -14,12 +14,7 @@ const FILE: u8 = 3;
 const OTHER: u8 = 4;
 
 fn main() -> ExitCode {
-    // A panic anywhere is "any other error". Its message is not shown: it
-    // could quote document contents.
-    std::panic::set_hook(Box::new(|_| {
-        report("internal error");
-        std::process::exit(OTHER.into());
-    }));
+    install_panic_hook();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err((code, message)) => {
@@ -27,6 +22,18 @@ fn main() -> ExitCode {
             ExitCode::from(code)
         }
     }
+}
+
+/// A panic is "any other error". Its message is not shown: it could quote
+/// document contents. The print dialog catches a panic of its own thread and
+/// reports it in the window.
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|_| {
+        if std::thread::current().name() != Some("print") {
+            report("internal error");
+            std::process::exit(OTHER.into());
+        }
+    }));
 }
 
 fn run() -> Result<(), (u8, &'static str)> {
@@ -81,5 +88,18 @@ fn attach_console() {
         use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
         // SAFETY: no pointers; failing (there is no parent console) is fine.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// If the hook exited, the whole test run would end here with code 4.
+    #[test]
+    fn a_panic_of_the_print_thread_is_left_to_its_owner() {
+        super::install_panic_hook();
+        let thread = std::thread::Builder::new().name("print".into());
+        let joined = thread.spawn(|| panic!("secret")).unwrap().join();
+        let _ = std::panic::take_hook();
+        assert!(joined.is_err());
     }
 }

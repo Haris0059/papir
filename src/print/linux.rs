@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use libloading::Library;
 
+use crate::pdf;
+
 use super::{Cancel, Duplex, Error, Job, OnProgress, Pdf, Printer, Progress};
 
 /// Neutral on purpose: the file name is personal data.
@@ -18,6 +20,9 @@ const TITLE: &CStr = c"Papir";
 const CHUNK: usize = 64 * 1024;
 /// How long a printer may look unreachable before we stop waiting for it.
 const GRACE: Duration = Duration::from_secs(30);
+
+/// Paper sizes this close (hundredths of mm) are the same paper.
+const PAPER_TOLERANCE: i32 = 100;
 
 const HTTP_CONTINUE: c_int = 100;
 const OP_GET_JOB_ATTRIBUTES: c_int = 0x0009;
@@ -67,6 +72,18 @@ struct CupsJob {
     processing_time: std::ffi::c_long,
 }
 
+/// Short and long side in hundredths of mm: orientation does not matter.
+type Paper = (i32, i32);
+
+#[repr(C)]
+struct PwgMedia {
+    pwg: *const c_char,
+    legacy: *const c_char,
+    ppd: *const c_char,
+    width: c_int,
+    length: c_int,
+}
+
 type Http = *mut c_void;
 
 macro_rules! cups_api {
@@ -107,6 +124,9 @@ cups_api! {
     cupsFreeOptions(c_int, *mut CupsOption);
     cupsCopyDestInfo(Http, *mut CupsDest) -> *mut c_void;
     cupsFreeDestInfo(*mut c_void);
+    cupsFindDestSupported(Http, *mut CupsDest, *mut c_void, *const c_char) -> *mut c_void;
+    ippGetCount(*mut c_void) -> c_int;
+    pwgMediaForPWG(*const c_char) -> *const PwgMedia;
     cupsCreateJob(Http, *const c_char, *const c_char, c_int, *mut CupsOption) -> c_int;
     cupsStartDocument(Http, *const c_char, c_int, *const c_char, *const c_char, c_int) -> c_int;
     cupsWriteRequestData(Http, *const c_char, usize) -> c_int;
@@ -241,6 +261,41 @@ impl Server {
         }
     }
 
+    /// The printer's own name for this paper. Not cupsGetDestMediaBySize: it
+    /// makes up `custom_...` sizes the printer has no tray for, and may return
+    /// keys like `..._borderless` that are not media names.
+    ///
+    /// `dest` and `info` must be live and belong together.
+    unsafe fn media_name(
+        &self,
+        dest: *mut CupsDest,
+        info: *mut c_void,
+        paper: Paper,
+    ) -> Option<CString> {
+        // SAFETY: the attribute and its strings belong to `info`; the name is
+        // copied before returning. pwgMediaForPWG returns null or a static entry.
+        unsafe {
+            let supported =
+                (self.cups.cupsFindDestSupported)(self.http, dest, info, c"media".as_ptr());
+            if supported.is_null() {
+                return None;
+            }
+            (0..(self.cups.ippGetCount)(supported))
+                .filter_map(|i| {
+                    let name = (self.cups.ippGetString)(supported, i, null_mut());
+                    if name.is_null() || CStr::from_ptr(name).to_bytes().starts_with(b"custom_m") {
+                        // custom_min_* and custom_max_* are limits, not papers.
+                        return None;
+                    }
+                    let media = (self.cups.pwgMediaForPWG)(name).as_ref()?;
+                    let off = difference(paper, paper_of(media.width, media.length));
+                    (off <= PAPER_TOLERANCE).then(|| (off, CStr::from_ptr(name).to_owned()))
+                })
+                .min_by_key(|&(off, _)| off)
+                .map(|(_, name)| name)
+        }
+    }
+
     /// What the backend last said about the printer while running this job.
     fn job_message(&self, id: c_int) -> String {
         let Ok(uri) = CString::new(format!("ipp://localhost/jobs/{id}")) else {
@@ -359,13 +414,54 @@ fn job_options(job: &Job) -> Vec<(&'static CStr, String)> {
     options
 }
 
+fn paper_of(width: i32, height: i32) -> Paper {
+    (width.min(height), width.max(height))
+}
+
+fn difference(a: Paper, b: Paper) -> i32 {
+    (a.0 - b.0).abs().max((a.1 - b.1).abs())
+}
+
+/// The paper all these pages share, or None if they differ.
+fn common_paper(mut pages: impl Iterator<Item = Paper>) -> Option<Paper> {
+    let first = pages.next()?;
+    pages
+        .all(|page| difference(first, page) <= PAPER_TOLERANCE)
+        .then_some(first)
+}
+
+/// The paper of the selected pages. None also if PDFium cannot tell: the job
+/// then prints on the printer's default paper.
+fn selected_paper(data: &[u8], ranges: &[(u32, u32)]) -> Option<Paper> {
+    let _lock = pdf::lock();
+    let document = pdf::open(data).ok()?;
+    let pages = document.pages();
+    let all = [(1, pages.len() as u32)];
+    let ranges = if ranges.is_empty() { &all } else { ranges };
+    let sizes: Option<Vec<Paper>> = ranges
+        .iter()
+        .flat_map(|&(first, last)| first..=last)
+        .map(|number| {
+            let size = pages.page_size((number - 1) as _).ok()?;
+            // Points to hundredths of mm.
+            let units = |points: f32| (points * 2540.0 / 72.0).round() as i32;
+            Some(paper_of(
+                units(size.width().value),
+                units(size.height().value),
+            ))
+        })
+        .collect();
+    common_paper(sizes?.into_iter())
+}
+
 pub fn print(pdf: Pdf, job: &Job, on_progress: OnProgress, cancel: &Cancel) -> Result<(), Error> {
     let cancelled = || cancel.load(Ordering::Relaxed);
     let server = Server::connect()?;
     let cups = server.cups;
     let name = cstring(&job.printer)?;
 
-    server.with_dests(|dests| {
+    let paper = selected_paper(&pdf, &job.ranges);
+    let media = server.with_dests(|dests| {
         if dests.is_empty() {
             return Err(Error::NoPrinter);
         }
@@ -373,15 +469,18 @@ pub fn print(pdf: Pdf, job: &Job, on_progress: OnProgress, cancel: &Cancel) -> R
             .iter_mut()
             .find(|dest| dest.instance.is_null() && text(dest.name) == job.printer)
             .ok_or(Error::PrinterNotFound)?;
-        // Makes CUPS create the temporary queue of a printer found on the network.
-        // SAFETY: `dest` is live; the info is freed at once.
+        // Also makes CUPS create the temporary queue of a printer found on the
+        // network.
+        // SAFETY: `dest` is live; the info is used with it only and then freed.
         unsafe {
             let info = (cups.cupsCopyDestInfo)(server.http, dest);
-            if !info.is_null() {
-                (cups.cupsFreeDestInfo)(info);
+            if info.is_null() {
+                return Ok(None);
             }
+            let media = paper.and_then(|paper| server.media_name(dest, info, paper));
+            (cups.cupsFreeDestInfo)(info);
+            Ok(media)
         }
-        Ok(())
     })??;
     if cancelled() {
         return Err(Error::Cancelled);
@@ -395,6 +494,9 @@ pub fn print(pdf: Pdf, job: &Job, on_progress: OnProgress, cancel: &Cancel) -> R
         for (key, value) in job_options(job) {
             let value = cstring(&value)?;
             count = (cups.cupsAddOption)(key.as_ptr(), value.as_ptr(), count, &mut options);
+        }
+        if let Some(media) = &media {
+            count = (cups.cupsAddOption)(c"media".as_ptr(), media.as_ptr(), count, &mut options);
         }
         let id = (cups.cupsCreateJob)(server.http, name.as_ptr(), TITLE.as_ptr(), count, options);
         (cups.cupsFreeOptions)(count, options);
@@ -567,6 +669,16 @@ mod tests {
         });
         assert_eq!(value(&options, c"page-ranges").unwrap(), "1-5,9-9");
         assert_eq!(value(&options, c"sides").unwrap(), "two-sided-short-edge");
+    }
+
+    #[test]
+    fn one_paper_only_if_all_pages_agree() {
+        let a4 = paper_of(21000, 29700);
+        let turned = paper_of(29704, 20990);
+        let letter = paper_of(21590, 27940);
+        assert_eq!(common_paper([a4, turned].into_iter()), Some(a4));
+        assert_eq!(common_paper([a4, letter].into_iter()), None);
+        assert_eq!(common_paper([].into_iter()), None);
     }
 
     #[test]

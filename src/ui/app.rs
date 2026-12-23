@@ -22,6 +22,9 @@ const ZOOM_WIDTH: f32 = 66.0;
 const FIELD_WIDTH: f32 = 52.0;
 
 pub fn run(config: Config) -> eframe::Result {
+    if log::set_logger(&RfdErrors).is_ok() {
+        log::set_max_level(log::LevelFilter::Error);
+    }
     let title = config.title.clone().unwrap_or_else(|| "Papir".to_owned());
     // No persistence feature: nothing about the window or the file is stored.
     let options = eframe::NativeOptions {
@@ -122,6 +125,28 @@ fn action_for(key: Key, modifiers: Modifiers, typing: bool) -> Option<Action> {
 enum Dialog {
     Keys,
     SaveFailed,
+    NoSaver,
+}
+
+/// Set when rfd reports that neither the portal nor zenity could be used.
+static NO_SAVE_DIALOG: AtomicBool = AtomicBool::new(false);
+
+/// rfd returns `None` both for "cancelled" and for "nothing to show a dialog
+/// with"; only its log tells them apart. Nothing is ever printed.
+struct RfdErrors;
+
+impl log::Log for RfdErrors {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.target().starts_with("rfd") && metadata.level() == log::Level::Error
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) && record.args().to_string().contains("zenity") {
+            NO_SAVE_DIALOG.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn flush(&self) {}
 }
 
 struct App {
@@ -135,7 +160,7 @@ struct App {
     /// What is typed in the page field.
     page: String,
     typing: bool,
-    saving: Option<Receiver<bool>>,
+    saving: Option<Receiver<Option<Dialog>>>,
     /// The chosen file is being written: closing has to wait.
     writing: Arc<AtomicBool>,
     close_after_save: bool,
@@ -212,13 +237,19 @@ impl App {
         let (sender, receiver) = channel();
         let (pdf, writing, ctx) = (self.pdf.clone(), self.writing.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let saved = dialog.save_file().is_none_or(|path| {
-                writing.store(true, Ordering::SeqCst);
-                let saved = write_whole(&path, &pdf).is_ok();
-                writing.store(false, Ordering::SeqCst);
-                saved
-            });
-            let _ = sender.send(saved);
+            NO_SAVE_DIALOG.store(false, Ordering::SeqCst);
+            let failure = match dialog.save_file() {
+                Some(path) => {
+                    writing.store(true, Ordering::SeqCst);
+                    let saved = write_whole(&path, &pdf).is_ok();
+                    writing.store(false, Ordering::SeqCst);
+                    (!saved).then_some(Dialog::SaveFailed)
+                }
+                None => NO_SAVE_DIALOG
+                    .load(Ordering::SeqCst)
+                    .then_some(Dialog::NoSaver),
+            };
+            let _ = sender.send(failure);
             ctx.request_repaint();
         });
         self.saving = Some(receiver);
@@ -378,16 +409,19 @@ impl App {
         egui::Popup::menu(&response).show(|ui| {
             ui.set_min_width(150.0);
             ui.spacing_mut().item_spacing.y = 0.0;
+            let current = self.canvas.current();
             let mut item = |ui: &mut egui::Ui, mode: Zoom, label: &str| {
-                if ui
-                    .add(egui::Button::selectable(self.canvas.mode == mode, label))
-                    .clicked()
-                {
+                let chosen = match (self.canvas.mode, mode) {
+                    (Zoom::FitWidth(_), Zoom::FitWidth(_)) => true,
+                    (Zoom::FitPage(_), Zoom::FitPage(_)) => true,
+                    (now, mode) => now == mode,
+                };
+                if ui.add(egui::Button::selectable(chosen, label)).clicked() {
                     self.canvas.set_zoom(mode, None);
                 }
             };
-            item(ui, Zoom::FitWidth, text::fit_width(self.lang));
-            item(ui, Zoom::FitPage, text::fit_page(self.lang));
+            item(ui, Zoom::FitWidth(current), text::fit_width(self.lang));
+            item(ui, Zoom::FitPage(current), text::fit_page(self.lang));
             ui.separator();
             for percent in [50u16, 75, 100, 125, 150, 200, 400] {
                 let mode = Zoom::Fixed(f32::from(percent) / 100.0);
@@ -413,6 +447,9 @@ impl App {
                     Dialog::Keys => keys(ui, lang),
                     Dialog::SaveFailed => {
                         ui.label(text::save_failed(lang));
+                    }
+                    Dialog::NoSaver => {
+                        ui.label(text::no_save_dialog(lang));
                     }
                 }
                 ui.add_space(style::GAP);
@@ -520,10 +557,10 @@ impl eframe::App for App {
         for action in std::mem::take(&mut self.actions) {
             self.act(action, &ctx, frame);
         }
-        if let Some(saved) = self.saving.as_ref().and_then(|r| r.try_recv().ok()) {
+        if let Some(failure) = self.saving.as_ref().and_then(|r| r.try_recv().ok()) {
             self.saving = None;
-            if !saved {
-                self.dialog = Some(Dialog::SaveFailed);
+            if failure.is_some() {
+                self.dialog = failure;
                 self.close_after_save = false;
             } else if self.close_after_save {
                 ctx.send_viewport_cmd(ViewportCommand::Close);

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use egui::{Color32, ColorImage, Pos2, Rect, Stroke, TextureHandle, Vec2, pos2, vec2};
-use pdfium_render::prelude::PdfRenderConfig;
+use pdfium_render::prelude::{PdfBitmap, PdfBitmapFormat, PdfRenderConfig};
 
 use super::style;
 use crate::pdf;
@@ -15,9 +15,10 @@ use crate::print::Pdf;
 const PT: f32 = 96.0 / 72.0;
 /// Around the column of pages and between pages.
 const MARGIN: f32 = 12.0;
-// ponytail: a page above this is rendered at lower resolution and stretched;
-// render only the visible part if 400 % on a high-DPI screen must be sharp.
-const MAX_PIXELS: f32 = 16_000_000.0;
+/// A page above this many pixels is rendered only where it is in view.
+const WHOLE_PIXELS: u64 = 4_000_000;
+/// Pixels rendered around the view, so that small steps need no new render.
+const SPARE: u32 = 256;
 pub const ZOOM_MIN: f32 = 0.25;
 pub const ZOOM_MAX: f32 = 4.0;
 const STEPS: [f32; 15] = [
@@ -27,8 +28,23 @@ const STEPS: [f32; 15] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Request {
     page: usize,
-    width: u32,
-    height: u32,
+    /// The whole page at the current zoom, in pixels.
+    full: [u32; 2],
+    /// The part to render.
+    part: Part,
+}
+
+/// A rectangle in the pixels of a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Part {
+    min: [u32; 2],
+    max: [u32; 2],
+}
+
+impl Part {
+    fn contains(self, other: Part) -> bool {
+        (0..2).all(|i| self.min[i] <= other.min[i] && self.max[i] >= other.max[i])
+    }
 }
 
 enum Reply {
@@ -85,8 +101,19 @@ impl Renderer {
 /// Form fields and annotations are drawn: both are on by default.
 fn render(document: &pdfium_render::prelude::PdfDocument, request: Request) -> Option<ColorImage> {
     let page = document.pages().get(request.page as _).ok()?;
-    let config = PdfRenderConfig::new().set_fixed_size(request.width as _, request.height as _);
-    let bitmap = page.render_with_config(&config).ok()?;
+    let Part { min, max } = request.part;
+    // The whole page, shifted so that the wanted part lands in the bitmap.
+    let config = PdfRenderConfig::new()
+        .set_fixed_size(request.full[0] as _, request.full[1] as _)
+        .set_origin(-(min[0] as i32), -(min[1] as i32));
+    let mut bitmap = PdfBitmap::empty(
+        (max[0] - min[0]) as _,
+        (max[1] - min[1]) as _,
+        PdfBitmapFormat::default(),
+    )
+    .ok()?;
+    page.render_into_bitmap_with_config(&mut bitmap, &config)
+        .ok()?;
     let size = [bitmap.width() as usize, bitmap.height() as usize];
     Some(ColorImage::from_rgba_premultiplied(
         size,
@@ -96,21 +123,30 @@ fn render(document: &pdfium_render::prelude::PdfDocument, request: Request) -> O
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Zoom {
-    /// The start: page width, but never above real size.
+    /// The start: the first page's width, but never above real size.
     Auto,
-    FitWidth,
-    FitPage,
+    /// The width of this page, from 0: the one in view when it was chosen.
+    FitWidth(usize),
+    FitPage(usize),
     Fixed(f32),
 }
 
 impl Zoom {
-    /// `largest` in points; `view` is the room left for the column of pages.
-    fn factor(self, largest: Vec2, view: Vec2) -> f32 {
-        let room = (view - Vec2::splat(2.0 * MARGIN)) / (largest * PT);
+    /// The page whose size decides the factor, so that scrolling never changes it.
+    fn page(self) -> usize {
+        match self {
+            Zoom::FitWidth(page) | Zoom::FitPage(page) => page,
+            _ => 0,
+        }
+    }
+
+    /// `page` in points; `view` is the room left for the column of pages.
+    fn factor(self, page: Vec2, view: Vec2) -> f32 {
+        let room = (view - Vec2::splat(2.0 * MARGIN)) / (page * PT);
         let factor = match self {
             Zoom::Auto => room.x.min(1.0),
-            Zoom::FitWidth => room.x,
-            Zoom::FitPage => room.x.min(room.y),
+            Zoom::FitWidth(_) => room.x,
+            Zoom::FitPage(_) => room.x.min(room.y),
             Zoom::Fixed(factor) => factor,
         };
         factor.clamp(ZOOM_MIN, ZOOM_MAX)
@@ -199,15 +235,19 @@ impl Layout {
     }
 }
 
-/// Pixels to render a page shown at `size` logical pixels.
-fn pixels(size: Vec2, ppp: f32, max_side: usize) -> (u32, u32) {
-    let full = size * ppp;
-    let limit = (MAX_PIXELS / (full.x * full.y))
-        .sqrt()
-        .min(max_side as f32 / full.max_elem())
-        .min(1.0);
-    let px = |v: f32| ((v * limit).round() as u32).max(1);
-    (px(full.x), px(full.y))
+/// For a large page of `full` pixels with `seen` in view: what a texture must
+/// cover to be kept, and what to render when it does not.
+fn parts(full: [u32; 2], seen: Part, max_side: u32) -> (Part, Part) {
+    let (mut need, mut want) = (seen, seen);
+    for (i, &side) in full.iter().enumerate() {
+        let end = seen.max[i].min(seen.min[i] + max_side);
+        let spare = SPARE.min((max_side - (end - seen.min[i])) / 2);
+        need.min[i] = seen.min[i].saturating_sub(spare / 2);
+        need.max[i] = (end + spare / 2).min(side);
+        want.min[i] = seen.min[i].saturating_sub(spare);
+        want.max[i] = (end + spare).min(side);
+    }
+    (need, want)
 }
 
 struct Texture {
@@ -235,6 +275,7 @@ pub struct Canvas {
     jump: Option<usize>,
     scroll: Vec2,
     anchor: Option<Pos2>,
+    center: bool,
 }
 
 impl Canvas {
@@ -255,6 +296,7 @@ impl Canvas {
             jump: None,
             scroll: Vec2::ZERO,
             anchor: None,
+            center: true,
         }
     }
 
@@ -280,6 +322,14 @@ impl Canvas {
 
     /// `anchor` is the screen position to zoom around, the middle if `None`.
     pub fn set_zoom(&mut self, mode: Zoom, anchor: Option<Pos2>) {
+        match mode {
+            Zoom::FitWidth(_) => self.center = true,
+            Zoom::FitPage(page) => {
+                self.center = true;
+                self.jump(page);
+            }
+            _ => {}
+        }
         self.mode = mode;
         self.anchor = anchor;
     }
@@ -309,8 +359,8 @@ impl Canvas {
         let ppp = ctx.pixels_per_point();
         let bar = ui.spacing().scroll.allocated_width();
         let view = self.rect.size();
-        let largest = self.points.iter().fold(Vec2::ZERO, |max, &s| max.max(s));
-        self.zoom = self.mode.factor(largest, view - vec2(bar, 0.0));
+        let fitted = self.points[self.mode.page().min(self.points.len() - 1)];
+        self.zoom = self.mode.factor(fitted, view - vec2(bar, 0.0));
         let mut layout = Layout::new(&self.points, self.zoom, ppp, view - vec2(bar, 0.0));
         // Room for the horizontal scrollbar only when there is one.
         let height = view.y
@@ -335,6 +385,11 @@ impl Canvas {
             }
         }
         self.anchor = None;
+        // A wider page further on makes the column wider than the view: start,
+        // and fit, in the middle of it.
+        if std::mem::take(&mut self.center) {
+            self.offset.x = (layout.content.x - (view.x - bar)).max(0.0) / 2.0;
+        }
         self.layout = layout;
         self.view = vec2(view.x - bar, height);
 
@@ -371,9 +426,20 @@ impl Canvas {
                     let rect = Rect::from_min_size(min, rect.size());
                     let painter = ui.painter();
                     painter.rect_filled(rect, 0.0, Color32::WHITE);
-                    if let Some(handle) = self.textures.get(&page).and_then(|t| t.handle.as_ref()) {
+                    if let Some(texture) = self.textures.get(&page)
+                        && let Some(handle) = &texture.handle
+                    {
+                        // Where that part of the page is now: the texture may
+                        // be from an earlier zoom until the new one arrives.
+                        let Request { full, part, .. } = texture.request;
+                        let at = |[x, y]: [u32; 2]| {
+                            rect.min
+                                + vec2(x as f32 / full[0] as f32, y as f32 / full[1] as f32)
+                                    * rect.size()
+                        };
                         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-                        painter.image(handle.id(), rect, uv, Color32::WHITE);
+                        let target = Rect::from_min_max(at(part.min), at(part.max));
+                        painter.image(handle.id(), target, uv, Color32::WHITE);
                     }
                     painter.rect_stroke(
                         rect,
@@ -395,37 +461,78 @@ impl Canvas {
         self.request(&ctx, ppp);
     }
 
-    /// Keeps the textures of the visible pages and their neighbours, and asks
-    /// for the first one that is missing.
+    /// The request that would bring `page` up to date, if it is not. A small
+    /// page is rendered whole, also just outside the view; a large one only
+    /// where it is seen.
+    fn missing(&self, page: usize, ppp: f32, max_side: u32) -> Option<Request> {
+        let rect = self.layout.rect(page);
+        let size = (rect.size() * ppp).round();
+        let full = [(size.x as u32).max(1), (size.y as u32).max(1)];
+        let texture = self.textures.get(&page).filter(|t| t.request.full == full);
+        let large = is_large(full, max_side);
+        let (need, part) = if large {
+            let seen = self.seen(page, ppp)?;
+            parts(full, seen, max_side)
+        } else {
+            let whole = Part {
+                min: [0, 0],
+                max: full,
+            };
+            (whole, whole)
+        };
+        if texture.is_some_and(|t| t.request.part.contains(need)) {
+            return None;
+        }
+        Some(Request { page, full, part })
+    }
+
+    /// The part of `page` in the view, in its pixels.
+    fn seen(&self, page: usize, ppp: f32) -> Option<Part> {
+        let rect = self.layout.rect(page);
+        let view = Rect::from_min_size(self.offset.to_pos2(), self.view);
+        let seen = rect.intersect(view);
+        if !seen.is_positive() {
+            return None;
+        }
+        let full = (rect.size() * ppp).round();
+        let min = ((seen.min - rect.min) * ppp).floor().max(Vec2::ZERO);
+        let max = ((seen.max - rect.min) * ppp).ceil().min(full);
+        Some(Part {
+            min: [min.x as u32, min.y as u32],
+            max: [max.x as u32, max.y as u32],
+        })
+    }
+
+    /// Drops the textures that are no longer near and asks for the first one
+    /// that is missing.
     fn request(&mut self, ctx: &egui::Context, ppp: f32) {
+        let max_side = ctx.input(|i| i.max_texture_side) as u32;
         let first = self.layout.page_at(self.offset.y);
         let last = self.layout.page_at(self.offset.y + self.view.y);
         let near = first.saturating_sub(1)..=(last + 1).min(self.points.len() - 1);
-        self.textures.retain(|page, _| near.contains(page));
+        let (layout, view) = (
+            &self.layout,
+            Rect::from_min_size(self.offset.to_pos2(), self.view),
+        );
+        self.textures.retain(|&page, texture| {
+            near.contains(&page)
+                && (!is_large(texture.request.full, max_side) || layout.rect(page).intersects(view))
+        });
         if self.pending {
             return;
         }
-        let max_side = ctx.input(|i| i.max_texture_side);
         let missing = (first..=last)
             .chain([last + 1, first.wrapping_sub(1)])
             .filter(|page| near.contains(page))
-            .map(|page| {
-                let (width, height) = pixels(self.layout.sizes[page], ppp, max_side);
-                Request {
-                    page,
-                    width,
-                    height,
-                }
-            })
-            .find(|&wanted| {
-                self.textures
-                    .get(&wanted.page)
-                    .is_none_or(|t| t.request != wanted)
-            });
+            .find_map(|page| self.missing(page, ppp, max_side));
         if let Some(request) = missing {
             self.pending = self.renderer.requests.send(request).is_ok();
         }
     }
+}
+
+fn is_large([w, h]: [u32; 2], max_side: u32) -> bool {
+    u64::from(w) * u64::from(h) > WHOLE_PIXELS || w.max(h) > max_side
 }
 
 #[cfg(test)]
@@ -440,9 +547,9 @@ mod tests {
         let narrow = vec2(500.0, 700.0);
         assert_eq!(Zoom::Auto.factor(A4, wide), 1.0);
         assert!(Zoom::Auto.factor(A4, narrow) < 0.61);
-        assert!(Zoom::FitWidth.factor(A4, wide) > 2.4);
-        assert!((Zoom::FitPage.factor(A4, wide) - 676.0 / (A4.y * PT)).abs() < 1e-4);
-        assert_eq!(Zoom::FitWidth.factor(A4, vec2(10.0, 10.0)), ZOOM_MIN);
+        assert!(Zoom::FitWidth(0).factor(A4, wide) > 2.4);
+        assert!((Zoom::FitPage(0).factor(A4, wide) - 676.0 / (A4.y * PT)).abs() < 1e-4);
+        assert_eq!(Zoom::FitWidth(0).factor(A4, vec2(10.0, 10.0)), ZOOM_MIN);
     }
 
     #[test]
@@ -470,10 +577,25 @@ mod tests {
     }
 
     #[test]
-    fn render_size_is_limited() {
-        assert_eq!(pixels(vec2(100.0, 200.0), 1.5, 8192), (150, 300));
-        let (w, h) = pixels(vec2(3175.0, 4490.0), 2.0, 16384);
-        assert!(w as f32 * h as f32 <= MAX_PIXELS * 1.01);
-        assert_eq!(pixels(vec2(1000.0, 4000.0), 1.0, 2048), (512, 2048));
+    fn large_pages_render_in_parts() {
+        assert!(!is_large([1191, 1684], 8192));
+        assert!(is_large([3175, 4490], 8192));
+        assert!(is_large([1191, 2100], 2048));
+        let full = [3175, 4490];
+        let seen = Part {
+            min: [1000, 0],
+            max: [1900, 800],
+        };
+        let (need, want) = parts(full, seen, 8192);
+        assert!(want.contains(need) && need.contains(seen));
+        assert_eq!((want.min, want.max), ([744, 0], [2156, 1056]));
+        // A view as large as the largest texture: no spare, and no endless redraw.
+        let wide = Part {
+            min: [100, 0],
+            max: [2500, 800],
+        };
+        let (need, want) = parts(full, wide, 2048);
+        assert!(want.contains(need));
+        assert_eq!(want.max[0] - want.min[0], 2048);
     }
 }
