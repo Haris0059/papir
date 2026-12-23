@@ -3,8 +3,9 @@
 //! Plain pages go to the printer DC as vectors (`FPDF_RenderPage`). PDFium
 //! silently renders a *whole* page into one or two 32-bit bitmaps at device
 //! resolution (about 280 MB for A4 at 600 dpi, four times that at 1200) when it
-//! has transparency, stencil image masks or shadings. Those pages are rendered
-//! here instead, in horizontal bands through one small reused buffer.
+//! has soft masks or blend modes, image masks or large shadings. Those pages,
+//! and pages with plain alpha, are rendered here instead, in horizontal bands
+//! through one small reused buffer.
 //!
 //! `FPDF_PRINTMODE_EMF_IMAGE_MASKS` alone is not enough for masks: it still
 //! renders the full page to a bitmap to cut the masks out of it, and falls back
@@ -524,14 +525,19 @@ impl Document {
         Ok((Page { doc: self, handle }, raster))
     }
 
-    /// Stencil masks and shadings, also inside form XObjects. Caller holds the
-    /// lock.
+    /// Transparent objects, stencil masks and shadings, also inside form
+    /// XObjects. Caller holds the lock.
     ///
     /// # Safety
     /// `object` belongs to the loaded `page`.
     unsafe fn needs_raster(&self, page: FPDF_PAGE, object: FPDF_PAGEOBJECT, depth: u32) -> bool {
         // SAFETY: see above.
         unsafe {
+            // Plain constant alpha does not set the page's transparency flag,
+            // and drawn straight to a printer it can come out dark.
+            if self.fz.FPDFPageObj_HasTransparency(object) != 0 {
+                return true;
+            }
             match self.fz.FPDFPageObj_GetType(object) {
                 PAGEOBJ_SHADING => true,
                 PAGEOBJ_IMAGE => {
