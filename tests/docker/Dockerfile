@@ -18,4 +18,4 @@ RUN useradd -m tester
 # The program looks for PDFium next to its own executable.
 COPY --from=build /src/target/release/examples/print_proto /src/pdfium/linux-x64/lib/libpdfium.so /app/
 COPY tests/docker/test.sh /app/
-CMD ["/app/test.sh"]
+ENTRYPOINT ["/app/test.sh"]

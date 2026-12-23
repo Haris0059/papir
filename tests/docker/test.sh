@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Runs as root inside the container; only the program under test runs as "tester".
+# Usage: test.sh <part>; each part is independent and gets its own container.
 set -u
 P=/app/print_proto
 T=/tmp/t
@@ -29,32 +30,6 @@ leftovers() {
 
 for n in 1 109 300; do $P generate $n $T/$n.pdf; done
 chmod 644 $T/*.pdf
-cp $T/1.pdf $RESULTS/original-1.pdf
-cp $T/109.pdf $RESULTS/original-109.pdf
-cp $T/300.pdf $RESULTS/original-300.pdf
-
-echo "--- CUPS not running"
-expect "list printers says CUPS is not running" "cannot connect to CUPS" "$(user $P printers 2>&1)"
-expect "print says CUPS is not running" 'result: Err\(Failed\("cannot connect' \
-  "$(user $P print $T/1.pdf --printer PDF 2>&1)"
-
-sed -i 's/^Out .*/Out \/out/' /etc/cups/cups-pdf.conf
-echo "Label 1" >>/etc/cups/cups-pdf.conf
-cupsd
-for _ in $(seq 50); do lpstat -r 2>/dev/null | grep -q "is running" && break; sleep 0.2; done
-for q in $(lpstat -e 2>/dev/null); do lpadmin -x "$q"; done
-
-echo "--- no printers"
-out=$(user $P printers 2>&1)
-if [ -z "$out" ]; then pass "printer list is empty"; else fail "printer list: $out"; fi
-expect "print reports NoPrinter" 'result: Err\(NoPrinter\)' "$(user $P print $T/1.pdf --printer PDF 2>&1)"
-expect "no default printer" 'NoPrinter' "$(user $P print $T/1.pdf 2>&1)"
-
-ppd=$(lpinfo -m | grep -i 'cups-pdf' | grep -i '_opt' | head -1 | cut -d' ' -f1)
-lpadmin -p PDF -E -v cups-pdf:/ -m "$ppd" -o PageSize=A4
-lpadmin -d PDF
-expect "printer list marks the default" 'PDF.*\(default\)' "$(user $P printers 2>&1)"
-expect "unknown printer" 'PrinterNotFound' "$(user $P print $T/1.pdf --printer nothing 2>&1)"
 
 # check <name> <pages> [--ranges r] [--copies n] [--duplex d], extra verify args follow the same
 check() {
@@ -89,6 +64,7 @@ check() {
   local verdict slug
   slug=$(tr -c 'a-zA-Z0-9\n' - <<<"$name")
   cp "${printed[0]}" "$RESULTS/$slug.pdf"
+  cp $T/$pages.pdf "$RESULTS/original-$pages.pdf"
   verdict=$($P verify $T/$pages.pdf "${printed[0]}" "${verify_args[@]}")
   if grep -q '^PASS' <<<"$verdict"; then
     pass "$name: $(value elapsed_s "$out") s, peak $(value peak_mib "$out") MiB, $(head -n -1 <<<"$verdict" | tail -1)"
@@ -96,15 +72,6 @@ check() {
     fail "$name: $(tr '\n' ' ' <<<"$verdict")"
   fi
 }
-
-echo "--- cups-pdf"
-for n in 1 109 300; do check "$n pages" $n PDF $OUT; done
-check "ranges 1-5,9,100-109" 109 PDF $OUT --ranges 1-5,9,100-109
-check "3 collated copies of pages 1-7" 109 PDF $OUT --ranges 1-7 --copies 3
-for sides in long:two-sided-long-edge short:two-sided-short-edge off:one-sided; do
-  check "duplex ${sides%:*}" 109 PDF $OUT --ranges 1-4 --duplex "${sides%:*}"
-  expect "sides=${sides#*:} reaches the queue" "sides \(keyword\) = ${sides#*:}" "$(job_attributes)"
-done
 
 # cancel <name> <after pages>
 cancel() {
@@ -116,39 +83,6 @@ cancel() {
   expect "$1: job is canceled in CUPS" 'job-state \(enum\) = canceled' "$(job_attributes)"
   if [ -z "$(ls $OUT)" ]; then pass "$1: nothing printed"; else fail "$1: output exists: $(ls $OUT)"; fi
 }
-cancel "cancel while sending" 100
-cancel "cancel while CUPS processes" 100000
-
-echo "--- failures"
-cupsdisable PDF
-out=$(user $P print $T/300.pdf --printer PDF 2>&1)
-expect "stopped queue reports Held ($(value elapsed_s "$out") s)" 'result: Err\(Held\("the printer is stopped' "$out"
-expect "stopped queue keeps the job" 'job-state \(enum\) = pending' "$(job_attributes)"
-/usr/bin/cancel -a PDF
-cupsenable PDF
-
-cupsreject PDF
-expect "rejecting queue reports Failed" 'result: Err\(Failed\("CUPS refused the job' \
-  "$(user $P print $T/1.pdf --printer PDF 2>&1)"
-cupsaccept PDF
-
-printf '#!/bin/sh\n[ $# -eq 0 ] && exit 0\nexit 1\n' >/usr/lib/cups/backend/broken
-chmod 755 /usr/lib/cups/backend/broken
-lpadmin -p broken -E -v broken:/ -m "$ppd" -o printer-error-policy=abort-job
-expect "failing printer reports Failed" 'result: Err\(Failed\("CUPS (aborted|stopped) the job' \
-  "$(user $P print $T/1.pdf --printer broken 2>&1)"
-
-lpadmin -p offline -E -v socket://127.0.0.1:9 -m "$ppd"
-out=$(user timeout 120 $P print $T/1.pdf --printer offline 2>&1)
-expect "unreachable printer reports Held ($(value elapsed_s "$out") s)" 'result: Err\(Held' "$out"
-/usr/bin/cancel -a offline
-
-# The driverless (IPP) backend reports an absent printer the same way.
-lpadmin -p gone -E -v ipp://127.0.0.1:9/ipp/print -m "$ppd"
-out=$(user timeout 120 $P print $T/1.pdf --printer gone 2>&1)
-expect "unreachable IPP printer reports Held ($(value elapsed_s "$out") s)" 'result: Err\(Held' "$out"
-/usr/bin/cancel -a gone
-
 # What job $1 of the driverless printer arrived with.
 eve_job() {
   cat >$T/job.test <<'END'
@@ -165,30 +99,129 @@ END
   ipptool -tv -d "job=$1" ipp://localhost:8631/ipp/print $T/job.test
 }
 
-echo "--- driverless (ippeveprinter)"
-# ippeveprinter does not start without DNS-SD, even on loopback only.
-mkdir -p /run/dbus
-dbus-daemon --system --fork
-avahi-daemon -D
-sleep 1
-user ippeveprinter -v -p 8631 -n localhost -d $EVE -k -f application/pdf -2 Eve >$T/eve.log 2>&1 &
-for _ in $(seq 50); do
-  lpadmin -p eve -E -v ipp://localhost:8631/ipp/print -m everywhere 2>/dev/null && break
-  sleep 0.2
-done
-# The driverless PPD is generated in the background.
-for _ in $(seq 50); do grep -qs cupsFilter /etc/cups/ppd/eve.ppd && break; sleep 0.2; done
-expect "driverless queue is set up" 'application/pdf' "$(cat /etc/cups/ppd/eve.ppd 2>&1)"
-lpadmin -p eve -o PageSize=A4
-for n in 1 109 300; do check "eve: $n pages" $n eve $EVE; done
-check "eve: ranges 1-5,9" 109 eve $EVE --ranges 1-5,9
-check "eve: 2 collated copies of pages 1-7" 109 eve $EVE --ranges 1-7 --copies 2
-out=$(eve_job 5)
-expect "eve: the printer receives copies=2" 'copies \(integer\) = 2' "$out"
-expect "eve: the printer is asked to collate" 'separate-documents-collated-copies' "$out"
-check "eve: duplex long" 109 eve $EVE --ranges 1-4 --duplex long
-expect "eve: the printer receives two-sided-long-edge" 'two-sided-long-edge' \
-  "$(eve_job 6)"
+start_cups() {
+  sed -i 's/^Out .*/Out \/out/' /etc/cups/cups-pdf.conf
+  echo "Label 1" >>/etc/cups/cups-pdf.conf
+  cupsd
+  for _ in $(seq 50); do lpstat -r 2>/dev/null | grep -q "is running" && break; sleep 0.2; done
+  for q in $(lpstat -e 2>/dev/null); do lpadmin -x "$q"; done
+}
 
+add_pdf_queue() {
+  ppd=$(lpinfo -m | grep -i 'cups-pdf' | grep -i '_opt' | head -1 | cut -d' ' -f1)
+  lpadmin -p PDF -E -v cups-pdf:/ -m "$ppd" -o PageSize=A4
+  lpadmin -d PDF
+}
+
+cups_pdf() {
+  start_cups
+  add_pdf_queue
+  echo "--- cups-pdf"
+}
+
+part_setup() {
+  echo "--- CUPS not running"
+  expect "list printers says CUPS is not running" "cannot connect to CUPS" "$(user $P printers 2>&1)"
+  expect "print says CUPS is not running" 'result: Err\(Failed\("cannot connect' \
+    "$(user $P print $T/1.pdf --printer PDF 2>&1)"
+
+  start_cups
+  echo "--- no printers"
+  out=$(user $P printers 2>&1)
+  if [ -z "$out" ]; then pass "printer list is empty"; else fail "printer list: $out"; fi
+  expect "print reports NoPrinter" 'result: Err\(NoPrinter\)' "$(user $P print $T/1.pdf --printer PDF 2>&1)"
+  expect "no default printer" 'NoPrinter' "$(user $P print $T/1.pdf 2>&1)"
+
+  add_pdf_queue
+  expect "printer list marks the default" 'PDF.*\(default\)' "$(user $P printers 2>&1)"
+  expect "unknown printer" 'PrinterNotFound' "$(user $P print $T/1.pdf --printer nothing 2>&1)"
+}
+
+part_pages() {
+  cups_pdf
+  for n in 1 109; do check "$n pages" $n PDF $OUT; done
+}
+
+part_large() {
+  cups_pdf
+  check "300 pages" 300 PDF $OUT
+}
+
+part_options() {
+  cups_pdf
+  check "ranges 1-5,9,100-109" 109 PDF $OUT --ranges 1-5,9,100-109
+  check "3 collated copies of pages 1-7" 109 PDF $OUT --ranges 1-7 --copies 3
+  for sides in long:two-sided-long-edge short:two-sided-short-edge off:one-sided; do
+    check "duplex ${sides%:*}" 109 PDF $OUT --ranges 1-4 --duplex "${sides%:*}"
+    expect "sides=${sides#*:} reaches the queue" "sides \(keyword\) = ${sides#*:}" "$(job_attributes)"
+  done
+}
+
+part_failures() {
+  cups_pdf
+  cancel "cancel while sending" 100
+  cancel "cancel while CUPS processes" 100000
+
+  echo "--- failures"
+  cupsdisable PDF
+  out=$(user $P print $T/300.pdf --printer PDF 2>&1)
+  expect "stopped queue reports Held ($(value elapsed_s "$out") s)" 'result: Err\(Held\("the printer is stopped' "$out"
+  expect "stopped queue keeps the job" 'job-state \(enum\) = pending' "$(job_attributes)"
+  /usr/bin/cancel -a PDF
+  cupsenable PDF
+
+  cupsreject PDF
+  expect "rejecting queue reports Failed" 'result: Err\(Failed\("CUPS refused the job' \
+    "$(user $P print $T/1.pdf --printer PDF 2>&1)"
+  cupsaccept PDF
+
+  printf '#!/bin/sh\n[ $# -eq 0 ] && exit 0\nexit 1\n' >/usr/lib/cups/backend/broken
+  chmod 755 /usr/lib/cups/backend/broken
+  lpadmin -p broken -E -v broken:/ -m "$ppd" -o printer-error-policy=abort-job
+  expect "failing printer reports Failed" 'result: Err\(Failed\("CUPS (aborted|stopped) the job' \
+    "$(user $P print $T/1.pdf --printer broken 2>&1)"
+
+  lpadmin -p offline -E -v socket://127.0.0.1:9 -m "$ppd"
+  out=$(user timeout 120 $P print $T/1.pdf --printer offline 2>&1)
+  expect "unreachable printer reports Held ($(value elapsed_s "$out") s)" 'result: Err\(Held' "$out"
+  /usr/bin/cancel -a offline
+
+  # The driverless (IPP) backend reports an absent printer the same way.
+  lpadmin -p gone -E -v ipp://127.0.0.1:9/ipp/print -m "$ppd"
+  out=$(user timeout 120 $P print $T/1.pdf --printer gone 2>&1)
+  expect "unreachable IPP printer reports Held ($(value elapsed_s "$out") s)" 'result: Err\(Held' "$out"
+  /usr/bin/cancel -a gone
+}
+
+part_eve() {
+  start_cups
+  echo "--- driverless (ippeveprinter)"
+  # ippeveprinter does not start without DNS-SD, even on loopback only.
+  mkdir -p /run/dbus
+  dbus-daemon --system --fork
+  avahi-daemon -D
+  sleep 1
+  user ippeveprinter -v -p 8631 -n localhost -d $EVE -k -f application/pdf -2 Eve >$T/eve.log 2>&1 &
+  for _ in $(seq 50); do
+    lpadmin -p eve -E -v ipp://localhost:8631/ipp/print -m everywhere 2>/dev/null && break
+    sleep 0.2
+  done
+  # The driverless PPD is generated in the background.
+  for _ in $(seq 50); do grep -qs cupsFilter /etc/cups/ppd/eve.ppd && break; sleep 0.2; done
+  expect "driverless queue is set up" 'application/pdf' "$(cat /etc/cups/ppd/eve.ppd 2>&1)"
+  lpadmin -p eve -o PageSize=A4
+  for n in 1 109 300; do check "eve: $n pages" $n eve $EVE; done
+  check "eve: ranges 1-5,9" 109 eve $EVE --ranges 1-5,9
+  check "eve: 2 collated copies of pages 1-7" 109 eve $EVE --ranges 1-7 --copies 2
+  out=$(eve_job 5)
+  expect "eve: the printer receives copies=2" 'copies \(integer\) = 2' "$out"
+  expect "eve: the printer is asked to collate" 'separate-documents-collated-copies' "$out"
+  check "eve: duplex long" 109 eve $EVE --ranges 1-4 --duplex long
+  expect "eve: the printer receives two-sided-long-edge" 'two-sided-long-edge' \
+    "$(eve_job 6)"
+}
+
+declare -F "part_${1-}" >/dev/null || { echo "usage: test.sh <part>"; exit 2; }
+"part_$1"
 [ $failed -eq 0 ] && echo "ALL PASSED" || echo "SOME TESTS FAILED"
 exit $failed
