@@ -1,0 +1,29 @@
+[package]
+name = "papir"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+pdfium-render = { version = "0.9.8", default-features = false, features = ["thread_safe", "pdfium_8179"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.9"
+
+[target.'cfg(windows)'.dependencies]
+pdfium-render = { version = "0.9.8", default-features = false, features = ["pdfium_use_win32"] }
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Printing",
+    "Win32_Storage_Xps",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+rxing = { version = "0.9", default-features = false }
+
+[profile.release]
+lto = true
+strip = true
