@@ -84,6 +84,12 @@ fn guarded<T>(work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
         .unwrap_or_else(|_| Err(Error::Failed("internal error".into())))
 }
 
+/// The panic hook in `main` lets a thread of this name fail without ending the
+/// program. If none can be started, the dropped channel reports the failure.
+fn worker(work: impl FnOnce() + Send + 'static) {
+    let _ = std::thread::Builder::new().name("print".into()).spawn(work);
+}
+
 enum Message {
     Progress(Progress),
     Done(Result<(), Error>),
@@ -137,7 +143,7 @@ impl PrintDialog {
     ) -> Self {
         let (sender, receiver) = channel();
         let repaint = ctx.clone();
-        std::thread::spawn(move || {
+        worker(move || {
             let _ = sender.send(guarded(print::printers));
             repaint.request_repaint();
         });
@@ -274,7 +280,7 @@ impl PrintDialog {
         let (sender, messages): (Sender<Message>, _) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let (pdf, flag, repaint) = (self.pdf.clone(), cancel.clone(), self.ctx.clone());
-        std::thread::spawn(move || {
+        worker(move || {
             let result = guarded(|| {
                 let mut report = |progress| {
                     let _ = sender.send(Message::Progress(progress));
