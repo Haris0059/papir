@@ -23,6 +23,11 @@ windows = { version = "0.101", features = [
 
 [dev-dependencies]
 rxing = { version = "0.9", default-features = false, features = ["encoding_rs", "oned", "decoders", "encoders"] }
+ttf-parser = "0.25"
+
+[[example]]
+name = "print_proto"
+test = true
 
 [profile.release]
 lto = true
