@@ -33,6 +33,8 @@ Linux (Ubuntu 22.04 ili noviji), potrebni paketi:
   (portal dolazi s desktop okruženjem).
 Windows 10/11: ništa dodatno.
 
+Licenca (LICENSE.md): besplatno za nekomercijalnu upotrebu i za interni rad firme.
+Prodaja programa ili uključivanje u softver koji se prodaje nije dozvoljeno.
 Licence uključenih dijelova su u folderu licenses/.
 Provjera datoteka (Linux, Git Bash): sha256sum -c SHA256SUMS
 
@@ -66,5 +68,7 @@ Linux (Ubuntu 22.04 or newer), needed packages: see the apt line above.
   or zenity (the portal is part of a desktop environment).
 Windows 10/11: nothing else.
 
+Licence (LICENSE.md): free for noncommercial use and for a company's internal work.
+Selling the program or including it in software that is sold is not allowed.
 Licences of the included parts are in licenses/.
 To check the files (Linux, Git Bash): sha256sum -c SHA256SUMS

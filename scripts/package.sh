@@ -47,6 +47,7 @@ rm -rf "$out" "dist/$name".{tar.gz,zip}{,.sha256}
 mkdir -p "$out/licenses/pdfium" "$out/licenses/fonts" "$out/licenses/rust-std"
 cp "$target/$triple/release/$exe" "$lib" "$out/"
 cp scripts/package-readme.txt "$out/README.txt"
+cp LICENSE.md "$out/"
 
 # Licences: PDFium and its parts.
 cp "$pdfium/LICENSE" "$pdfium/VERSION" "$out/licenses/pdfium/"
